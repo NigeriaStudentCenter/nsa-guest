@@ -52,11 +52,11 @@ button.quiet{background:#1d4a32;color:var(--text)}button.off{background:#a32020;
 const SERVICE = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? '' : 'https://nsa-guest-connect.azurewebsites.net';
 const $ = id => document.getElementById(id), room = location.hash.slice(1);
 const id = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(17)))).replace(/\+/g, '-').replace(/\//g, '_').slice(0, 22);
-let stream, pc, inCall = false, last = 0, lost, meter, waiting = [], state = 'waiting', turn = 0;
+let stream, pc, inCall = false, last = 0, lost, meter, waiting = [], state = 'waiting', turn = 0, up = false;
 const show = s => { for (const x of ['ready', 'live', 'end']) $(x).hidden = x !== s; };
 const status = (t, c = '') => { $('status').textContent = t; $('status').className = c; };
 function finish(title, text, again = true) { inCall = false; turn++; hang(); stream?.getTracks().forEach(t => t.stop()); stream = null; clearInterval(meter); $('endTitle').textContent = title; $('endText').textContent = text; $('again').hidden = !again; show('end'); }
-function hang() { clearTimeout(lost); if (pc) { pc.ontrack = pc.onicecandidate = pc.onconnectionstatechange = null; pc.close(); pc = null; } }
+function hang() { clearTimeout(lost); up = false; if (pc) { pc.ontrack = pc.onicecandidate = pc.onconnectionstatechange = pc.oniceconnectionstatechange = null; pc.close(); pc = null; } }
 if (!/^[A-Za-z0-9_-]{22}$/.test(room)) finish('This link is not complete', 'Ask the host to send you the invitation link again, and open the whole link.', false);
 else if (!navigator.mediaDevices || !window.RTCPeerConnection) finish('This browser cannot join', 'Open the link in Chrome or Safari. If you opened it inside WhatsApp or another app, copy it into your browser instead.', false);
 try { $('name').value = localStorage.getItem('guestName') ?? ''; $('role').value = localStorage.getItem('guestRole') ?? ''; } catch {}
@@ -99,32 +99,41 @@ $('join').onclick = async () => {
   let ok = false, misses = 0; last = 0;
   while (inCall && mine === turn) {
     try {
-      if (!ok) { const r = await call('send', { data: { type: pc?.connectionState === 'connected' ? 'here' : 'hello', name: $('name').value.trim(), role: $('role').value.trim() } }); if (r.status === 404 && pc?.connectionState === 'connected') { await pause(2000); continue; } if (r.status === 404) { status('The studio is not open yet. Stay on this page and you will join when it opens.', 'bad'); await pause(4000); continue; } if (!r.ok) throw 0; ok = true; if (pc?.connectionState === 'connected') tell(); else status('Connecting to the studio'); }
+      if (!ok) { const r = await call('send', { data: { type: up ? 'here' : 'hello', name: $('name').value.trim(), role: $('role').value.trim() } }); if (r.status === 404 && up) { await pause(2000); continue; } if (r.status === 404) { status('The studio is not open yet. Stay on this page and you will join when it opens.', 'bad'); await pause(4000); continue; } if (!r.ok) throw 0; ok = true; if (up) tell(); else status('Connecting to the studio'); }
       const r = await call('poll', { after: last });
-      if (r.status === 404) { ok = false; last = 0; if (pc?.connectionState !== 'connected') hang(); continue; }
+      if (r.status === 404) { ok = false; last = 0; if (!up) hang(); continue; }
       if (!r.ok) throw 0;
       misses = 0; for (const m of (await r.json()).notes) { last = m.n; await note(m.data); if (mine !== turn) break; }
-    } catch { if (++misses > 2 && pc?.connectionState !== 'connected') status('Your internet connection is unsteady. Trying again.', 'bad'); await pause(1500); }
+    } catch { if (++misses > 2 && !up) status('Your internet connection is unsteady. Trying again.', 'bad'); await pause(1500); }
   }
   $('join').disabled = false;
 };
 const pause = ms => new Promise(r => setTimeout(r, ms));
 
+// Safari's engine sometimes never says "connected" although everything flows, so what actually arrives decides.
+function watch(p, say) {
+  let was = ''; const look = async () => {
+    if (p.connectionState === 'closed') return clearInterval(t);
+    let s = p.iceConnectionState === 'completed' ? 'connected' : p.iceConnectionState; if (p.connectionState === 'failed') s = 'failed';
+    if (s === 'connected' && p.connectionState !== 'connected' && ![...(await p.getStats()).values()].some(x => x.type === 'inbound-rtp' && x.packetsReceived > 0)) s = 'connecting';
+    if (s !== was && p.connectionState !== 'closed') { was = s; say(s); }
+  }, t = setInterval(look, 500); p.onconnectionstatechange = p.oniceconnectionstatechange = look;
+}
 async function note(d) {
   if (d.type === 'offer') {
     hang(); const p = pc = new RTCPeerConnection({ iceServers: d.ice ?? [] }); const got = new MediaStream();
     p.onicecandidate = e => { if (e.candidate) send({ type: 'ice', c: e.candidate.toJSON(), call: d.call }); };
     p.ontrack = e => { got.addTrack(e.track); $('show').srcObject = got; $('show').play().then(() => $('sound').hidden = true, () => $('sound').hidden = false); };
-    p.onconnectionstatechange = () => {
-      const s = p.connectionState; if (s !== 'connecting') clearTimeout(lost);
+    watch(p, s => {
+      if (p !== pc) return; up = s === 'connected'; if (up || s === 'disconnected' || s === 'failed') clearTimeout(lost);
       if (s === 'connected') { tell(); const v = p.getSenders().find(x => x.track?.kind === 'video'), q = v?.getParameters(); if (q?.encodings?.length) { q.encodings[0].maxBitrate = 2_500_000; q.degradationPreference = 'maintain-framerate'; v.setParameters(q).catch(() => {}); } }
       if (s === 'disconnected' || s === 'failed') { status('The connection dropped. Joining again.', 'bad'); lost = setTimeout(hello, s === 'failed' ? 500 : 5000); }
-    };
+    });
     await p.setRemoteDescription({ type: 'offer', sdp: d.sdp });
     for (const t of p.getTransceivers()) { const m = stream.getTracks().find(x => x.kind === t.receiver.track.kind); if (m) { await t.sender.replaceTrack(m); t.direction = 'sendrecv'; } }
     await p.setLocalDescription(await p.createAnswer()); send({ type: 'answer', sdp: p.localDescription.sdp, call: d.call });
     for (const c of waiting.splice(0)) if (c.call === d.call) p.addIceCandidate(c.c).catch(() => {});
-    lost = setTimeout(() => { if (p === pc && p.connectionState !== 'connected') { hello(); status('I can’t reach the studio from this network. Try another network, such as mobile data instead of Wi‑Fi. I will keep trying.', 'bad'); } }, 20000);
+    lost = setTimeout(() => { if (p === pc && !up) { hello(); status('I can’t reach the studio from this network. Try another network, such as mobile data instead of Wi‑Fi. I will keep trying.', 'bad'); } }, 20000);
   } else if (d.type === 'ice') { if (pc?.remoteDescription) pc.addIceCandidate(d.c).catch(() => {}); else waiting.push(d); }
   else if (d.type === 'state') { state = d.state; tell(); if (state === 'on') navigator.vibrate?.(200); }
   else if (d.type === 'mute') setMute(true);

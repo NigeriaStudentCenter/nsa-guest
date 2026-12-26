@@ -89,7 +89,7 @@ const send = data => post = post.then(() => call('send', { data })).catch(() => 
 const hello = () => send({ type: 'hello', name: $('name').value.trim(), role: $('role').value.trim() });
 function tell() {
   if (!inCall) return;
-  status(state === 'on' ? 'You are ON AIR' : state === 'busy' ? 'Another guest is with the host. Please stay on this page.' : 'You are in the waiting room. The host can see you, and will bring you on.', state === 'on' ? 'on' : '');
+  status(state === 'on' ? 'You are ON AIR' : state === 'busy' ? 'The show is full at the moment. Stay on this page and you will join as soon as there is a place.' : 'You are in the waiting room. The host can see you, and will bring you on.', state === 'on' ? 'on' : '');
 }
 $('join').onclick = async () => {
   if (!$('name').value.trim()) { $('name').focus(); $('why').textContent = 'Please type your name first.'; return; }

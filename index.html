@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer">
+<title>Join the show</title>
+<style>
+:root{--green:#0b3b24;--deep:#051a10;--gold:#e8b540;--text:#f4f6f3;--soft:#b9c7bd}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%}
+body{background:var(--deep);color:var(--text);font:17px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;min-height:100dvh}
+header{padding:14px 20px;background:var(--green);border-bottom:3px solid var(--gold);font-weight:700}
+main{flex:1;width:100%;max-width:880px;margin:0 auto;padding:20px;display:flex;flex-direction:column;gap:16px}
+h1{font-size:1.5rem;line-height:1.25;margin:0}p{margin:0;color:var(--soft)}
+video{width:100%;background:#000;border-radius:12px;display:block}
+#self{aspect-ratio:16/10;object-fit:cover;transform:scaleX(-1)}
+#show{aspect-ratio:16/9;object-fit:contain}
+label{display:flex;flex-direction:column;gap:6px;font-weight:600}
+input,select{font:inherit;padding:12px;border-radius:10px;border:1px solid #4d6b59;background:#0a2517;color:var(--text);width:100%}
+button{font:inherit;font-weight:700;padding:13px 20px;border-radius:10px;border:0;cursor:pointer;background:var(--gold);color:#1c1400}
+button.quiet{background:#1d4a32;color:var(--text)}button.off{background:#a32020;color:#fff}button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.row{display:flex;gap:12px;flex-wrap:wrap}.row>*{flex:1 1 180px}
+#status{padding:12px 16px;border-radius:10px;background:#123f29;font-weight:700}#status.on{background:#c01f1f;color:#fff}#status.bad{background:#5c3a07;color:#fff}
+#call{display:flex;flex-direction:column;gap:10px}#mini{display:flex;align-items:center;gap:12px;color:var(--soft)}#mini video{width:132px;aspect-ratio:4/3;border-radius:10px}
+#level{height:8px;border-radius:4px;background:#1d4a32;overflow:hidden}#level i{display:block;height:100%;width:0;background:#57d08a}
+[hidden]{display:none!important}
+</style></head><body>
+<header>Nigeria Student Ambassador</header>
+<main>
+ <section id="ready" class="col" style="display:flex;flex-direction:column;gap:16px">
+  <h1 id="hello">You're invited to join the show</h1>
+  <p id="why">First allow your camera and microphone. Nobody sees or hears you until you press Join.</p>
+  <button id="allow">Turn on my camera and microphone</button>
+  <div id="setup" hidden style="display:flex;flex-direction:column;gap:14px">
+   <video id="self" autoplay muted playsinline></video>
+   <div id="level" role="img" aria-label="Microphone level"><i></i></div>
+   <label>Your name, as it should appear on screen<input id="name" maxlength="40" autocomplete="name"></label>
+   <label>Who you are (optional)<input id="role" maxlength="60" placeholder="For example: Student, University of Lagos"></label>
+   <div class="row"><label>Camera<select id="cam"></select></label><label>Microphone<select id="mic"></select></label></div>
+   <p>Wear headphones if you have them, and sit facing a window or a light. The show may be recorded and streamed live.</p>
+   <button id="join">Join</button>
+  </div>
+ </section>
+ <section id="live" hidden style="display:flex;flex-direction:column;gap:14px">
+  <div id="status" role="status" aria-live="polite">Connecting</div>
+  <div id="call"><video id="show" autoplay playsinline></video><div id="mini"><video id="self2" autoplay muted playsinline style="transform:scaleX(-1);object-fit:cover"></video><span>This is your camera. The large picture is the show.</span></div></div>
+  <button id="sound" hidden>Tap to hear the show</button>
+  <div class="row"><button class="quiet" id="mute">Mute my microphone</button><button class="quiet" id="hide">Turn my camera off</button><button class="off" id="leave">Leave</button></div>
+ </section>
+ <section id="end" hidden style="display:flex;flex-direction:column;gap:14px"><h1 id="endTitle"></h1><p id="endText"></p><button id="again">Join again</button></section>
+</main>
+<script>
+'use strict';
+// Where the connection service lives. On this Mac it is the same address as the page.
+const SERVICE = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? '' : 'https://nsa-guest-connect.azurewebsites.net';
+const $ = id => document.getElementById(id), room = location.hash.slice(1);
+const id = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(17)))).replace(/\+/g, '-').replace(/\//g, '_').slice(0, 22);
+let stream, pc, inCall = false, last = 0, lost, meter, waiting = [], state = 'waiting', turn = 0;
+const show = s => { for (const x of ['ready', 'live', 'end']) $(x).hidden = x !== s; };
+const status = (t, c = '') => { $('status').textContent = t; $('status').className = c; };
+function finish(title, text, again = true) { inCall = false; turn++; hang(); stream?.getTracks().forEach(t => t.stop()); stream = null; clearInterval(meter); $('endTitle').textContent = title; $('endText').textContent = text; $('again').hidden = !again; show('end'); }
+function hang() { clearTimeout(lost); if (pc) { pc.ontrack = pc.onicecandidate = pc.onconnectionstatechange = null; pc.close(); pc = null; } }
+if (!/^[A-Za-z0-9_-]{22}$/.test(room)) finish('This link is not complete', 'Ask the host to send you the invitation link again, and open the whole link.', false);
+else if (!navigator.mediaDevices || !window.RTCPeerConnection) finish('This browser cannot join', 'Open the link in Chrome or Safari. If you opened it inside WhatsApp or another app, copy it into your browser instead.', false);
+try { $('name').value = localStorage.getItem('guestName') ?? ''; $('role').value = localStorage.getItem('guestRole') ?? ''; } catch {}
+
+async function open(cam, mic) {
+  const want = { video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 }, ...(cam ? { deviceId: { exact: cam } } : { facingMode: 'user' }) },
+                 audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(mic ? { deviceId: { exact: mic } } : {}) } };
+  stream?.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia(want);
+  $('self').srcObject = $('self2').srcObject = stream;
+  const all = await navigator.mediaDevices.enumerateDevices();
+  for (const [box, kind, now] of [['cam', 'videoinput', stream.getVideoTracks()[0]], ['mic', 'audioinput', stream.getAudioTracks()[0]]]) {
+    $(box).replaceChildren(...all.filter(d => d.kind === kind).map((d, i) => new Option(d.label || `${kind === 'videoinput' ? 'Camera' : 'Microphone'} ${i + 1}`, d.deviceId)));
+    $(box).value = now.getSettings().deviceId;
+  }
+  const ac = open.ac ??= new AudioContext(), an = ac.createAnalyser(), x = new Float32Array(1024); ac.resume(); open.src?.disconnect(); (open.src = ac.createMediaStreamSource(stream)).connect(an);
+  clearInterval(meter); meter = setInterval(() => { an.getFloatTimeDomainData(x); let p = 0; for (const v of x) p = Math.max(p, Math.abs(v)); $('level').firstChild.style.width = Math.min(100, p * 140) + '%'; }, 80);
+}
+$('allow').onclick = async () => {
+  $('allow').disabled = true;
+  try { await open(); $('allow').hidden = true; $('setup').hidden = false; $('hello').textContent = 'Check how you look and sound'; $('why').textContent = 'The bar should move when you speak.'; ($('name').value ? $('join') : $('name')).focus(); }
+  catch (e) { $('why').textContent = e.name === 'NotAllowedError' ? 'Your browser blocked the camera or microphone. Allow both in the browser’s settings for this page, then try again.' : e.name === 'NotReadableError' ? 'Another app is using your camera or microphone. Close it, then try again.' : 'I could not find a camera and microphone. Connect them, or open this link on your phone.'; }
+  $('allow').disabled = false;
+};
+$('cam').onchange = $('mic').onchange = async () => { try { await open($('cam').value, $('mic').value); } catch { $('why').textContent = 'That one could not be used. Choose another.'; open().catch(() => {}); } };
+
+const call = (path, o) => fetch(SERVICE + '/api/' + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ room, id, ...o }) });
+let post = Promise.resolve();       // one at a time, so notes never overtake each other
+const send = data => post = post.then(() => call('send', { data })).catch(() => {});
+const hello = () => send({ type: 'hello', name: $('name').value.trim(), role: $('role').value.trim() });
+function tell() {
+  if (!inCall) return;
+  status(state === 'on' ? 'You are ON AIR' : state === 'busy' ? 'Another guest is with the host. Please stay on this page.' : 'You are in the waiting room. The host can see you, and will bring you on.', state === 'on' ? 'on' : '');
+}
+$('join').onclick = async () => {
+  if (!$('name').value.trim()) { $('name').focus(); $('why').textContent = 'Please type your name first.'; return; }
+  try { localStorage.setItem('guestName', $('name').value.trim()); localStorage.setItem('guestRole', $('role').value.trim()); } catch {}
+  $('join').disabled = true; inCall = true; state = 'waiting'; const mine = ++turn; show('live'); status('Connecting to the studio');
+  try { await navigator.wakeLock?.request('screen'); } catch {}
+  let ok = false, misses = 0; last = 0;
+  while (inCall && mine === turn) {
+    try {
+      if (!ok) { const r = await call('send', { data: { type: pc?.connectionState === 'connected' ? 'here' : 'hello', name: $('name').value.trim(), role: $('role').value.trim() } }); if (r.status === 404 && pc?.connectionState === 'connected') { await pause(2000); continue; } if (r.status === 404) { status('The studio is not open yet. Stay on this page and you will join when it opens.', 'bad'); await pause(4000); continue; } if (!r.ok) throw 0; ok = true; if (pc?.connectionState === 'connected') tell(); else status('Connecting to the studio'); }
+      const r = await call('poll', { after: last });
+      if (r.status === 404) { ok = false; last = 0; if (pc?.connectionState !== 'connected') hang(); continue; }
+      if (!r.ok) throw 0;
+      misses = 0; for (const m of (await r.json()).notes) { last = m.n; await note(m.data); if (mine !== turn) break; }
+    } catch { if (++misses > 2 && pc?.connectionState !== 'connected') status('Your internet connection is unsteady. Trying again.', 'bad'); await pause(1500); }
+  }
+  $('join').disabled = false;
+};
+const pause = ms => new Promise(r => setTimeout(r, ms));
+
+async function note(d) {
+  if (d.type === 'offer') {
+    hang(); const p = pc = new RTCPeerConnection({ iceServers: d.ice ?? [] }); const got = new MediaStream();
+    p.onicecandidate = e => { if (e.candidate) send({ type: 'ice', c: e.candidate.toJSON(), call: d.call }); };
+    p.ontrack = e => { got.addTrack(e.track); $('show').srcObject = got; $('show').play().then(() => $('sound').hidden = true, () => $('sound').hidden = false); };
+    p.onconnectionstatechange = () => {
+      const s = p.connectionState; if (s !== 'connecting') clearTimeout(lost);
+      if (s === 'connected') { tell(); const v = p.getSenders().find(x => x.track?.kind === 'video'), q = v?.getParameters(); if (q?.encodings?.length) { q.encodings[0].maxBitrate = 2_500_000; q.degradationPreference = 'maintain-framerate'; v.setParameters(q).catch(() => {}); } }
+      if (s === 'disconnected' || s === 'failed') { status('The connection dropped. Joining again.', 'bad'); lost = setTimeout(hello, s === 'failed' ? 500 : 5000); }
+    };
+    await p.setRemoteDescription({ type: 'offer', sdp: d.sdp });
+    for (const t of p.getTransceivers()) { const m = stream.getTracks().find(x => x.kind === t.receiver.track.kind); if (m) { await t.sender.replaceTrack(m); t.direction = 'sendrecv'; } }
+    await p.setLocalDescription(await p.createAnswer()); send({ type: 'answer', sdp: p.localDescription.sdp, call: d.call });
+    for (const c of waiting.splice(0)) if (c.call === d.call) p.addIceCandidate(c.c).catch(() => {});
+    lost = setTimeout(() => { if (p === pc && p.connectionState !== 'connected') { hello(); status('I can’t reach the studio from this network. Try another network, such as mobile data instead of Wi‑Fi. I will keep trying.', 'bad'); } }, 20000);
+  } else if (d.type === 'ice') { if (pc?.remoteDescription) pc.addIceCandidate(d.c).catch(() => {}); else waiting.push(d); }
+  else if (d.type === 'state') { state = d.state; tell(); if (state === 'on') navigator.vibrate?.(200); }
+  else if (d.type === 'mute') setMute(true);
+  else if (d.type === 'removed') finish('Thank you for joining', 'The host has ended your part of the show. You can close this page.');
+  else if (d.type === 'closed') finish('The show has ended', 'Thank you for joining. You can close this page.');
+}
+function setMute(off) { const t = stream?.getAudioTracks()[0]; if (!t) return; t.enabled = !off; $('mute').textContent = off ? 'Unmute my microphone' : 'Mute my microphone'; $('mute').className = off ? 'off' : 'quiet'; send({ type: 'mic', off }); }
+$('mute').onclick = () => setMute(stream.getAudioTracks()[0].enabled);
+$('hide').onclick = () => { const t = stream.getVideoTracks()[0]; t.enabled = !t.enabled; $('hide').textContent = t.enabled ? 'Turn my camera off' : 'Turn my camera on'; $('hide').className = t.enabled ? 'quiet' : 'off'; send({ type: 'cam', off: !t.enabled }); };
+$('sound').onclick = () => $('show').play().then(() => $('sound').hidden = true, () => {});
+$('leave').onclick = () => { send({ type: 'bye' }); finish('You have left the show', 'Thank you for joining.'); };
+$('again').onclick = async () => { show('ready'); $('setup').hidden = true; $('allow').hidden = false; setMuteLabels(); $('allow').click(); };
+function setMuteLabels() { $('mute').textContent = 'Mute my microphone'; $('mute').className = 'quiet'; $('hide').textContent = 'Turn my camera off'; $('hide').className = 'quiet'; $('join').disabled = false; }
+addEventListener('pagehide', () => { if (inCall) navigator.sendBeacon(SERVICE + '/api/send', JSON.stringify({ room, id, data: { type: 'bye' } })); });
+document.addEventListener('visibilitychange', () => { if (inCall && !document.hidden) navigator.wakeLock?.request('screen').catch(() => {}); });
+</script></body></html>

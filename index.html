@@ -21,6 +21,9 @@ button.quiet{background:#1d4a32;color:var(--text)}button.off{background:#a32020;
 #call{display:flex;flex-direction:column;gap:10px}#mini{display:flex;align-items:center;gap:12px;color:var(--soft)}#mini video{width:132px;aspect-ratio:4/3;border-radius:10px}
 #level{height:8px;border-radius:4px;background:#1d4a32;overflow:hidden}#level i{display:block;height:100%;width:0;background:#57d08a}
 #camnote{padding:14px 16px;border-radius:10px;background:#5c3a07;color:#fff;display:flex;flex-direction:column;gap:12px}
+.cam #self,.cam #self2{transform:none!important}.cam #mini{flex-direction:column;align-items:stretch}.cam #mini #self2{width:100%;aspect-ratio:16/9;object-fit:contain!important}
+#desk{display:flex;flex-direction:column;gap:12px;padding:16px;border-radius:12px;background:#0a2517;border:1px solid #1d4a32}#desk h2{font-size:1.1rem;margin:0}#desk h3{font-size:1rem;margin:6px 0 0;color:var(--soft)}
+.line{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.line b{flex:1 1 140px;overflow-wrap:anywhere}.line button{padding:10px 14px}
 [hidden]{display:none!important}
 </style></head><body>
 <header>Nigeria Student Ambassador</header>
@@ -33,10 +36,10 @@ button.quiet{background:#1d4a32;color:var(--text)}button.off{background:#a32020;
   <div id="setup" hidden style="display:flex;flex-direction:column;gap:14px">
    <video id="self" autoplay muted playsinline></video>
    <div id="level" role="img" aria-label="Microphone level"><i></i></div>
-   <label>Your name, as it should appear on screen<input id="name" maxlength="40" autocomplete="name"></label>
-   <label>Who you are (optional)<input id="role" maxlength="60" placeholder="For example: Student, University of Lagos"></label>
+   <label><span id="nameask">Your name, as it should appear on screen</span><input id="name" maxlength="40" autocomplete="name"></label>
+   <label id="rolerow">Who you are (optional)<input id="role" maxlength="60" placeholder="For example: Student, University of Lagos"></label>
    <div class="row"><label id="camrow">Camera<select id="cam"></select></label><label>Microphone<select id="mic"></select></label></div>
-   <p>Wear headphones if you have them, and sit facing a window or a light. The show may be recorded and streamed live.</p>
+   <p id="tip">Wear headphones if you have them, and sit facing a window or a light. The show may be recorded and streamed live.</p>
    <button id="join">Join</button>
   </div>
  </section>
@@ -44,8 +47,10 @@ button.quiet{background:#1d4a32;color:var(--text)}button.off{background:#a32020;
   <div id="status" role="status" aria-live="polite">Connecting</div>
   <div id="camnote" hidden role="alert"><b>Your camera has stopped, so nobody can see you.</b> Keep this page open, and close any call or app that uses the camera.<button id="wake">Start my camera again</button></div>
   <div id="call"><video id="show" autoplay playsinline></video><div id="mini"><video id="self2" autoplay muted playsinline style="transform:scaleX(-1);object-fit:cover"></video><span id="which">This is your camera. The large picture is the show.</span></div></div>
+  <label id="lensrow" hidden>Lens<select id="lens"></select></label>
   <button id="sound" hidden>Tap to hear the show</button>
   <div class="row"><button class="quiet" id="mute">Mute my microphone</button><button class="quiet" id="hide">Turn my camera off</button><button class="off" id="leave">Leave</button></div>
+  <div id="desk" hidden><h2>Help run the show</h2><div id="slides" class="line"><b id="page"></b><button class="quiet" id="back">Back</button><button class="quiet" id="next">Next</button></div><h3 id="camsh">Camera on the show</h3><div id="cams" class="line"></div><h3 id="folkh">Guests</h3><div id="folk" style="display:flex;flex-direction:column;gap:10px"></div></div>
  </section>
  <section id="end" hidden style="display:flex;flex-direction:column;gap:14px"><h1 id="endTitle"></h1><p id="endText"></p><button id="again">Join again</button></section>
 </main>
@@ -53,36 +58,48 @@ button.quiet{background:#1d4a32;color:var(--text)}button.off{background:#a32020;
 'use strict';
 // Where the connection service lives. On this Mac it is the same address as the page.
 const SERVICE = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? '' : 'https://nsa-guest-connect.azurewebsites.net';
-const $ = id => document.getElementById(id), room = location.hash.slice(1);
+// A plain link is for guests. The host's private links add ".cam." or ".co." and a pass, for a camera elsewhere or a co-host.
+const $ = id => document.getElementById(id), [room, as = '', pass = ''] = location.hash.slice(1).split('.'), cam = as === 'cam', co = as === 'co';
 const id = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(17)))).replace(/\+/g, '-').replace(/\//g, '_').slice(0, 22);
 let stream, pc, inCall = false, voiceOnly = false, last = 0, lost, meter, waiting = [], state = 'waiting', turn = 0, up = false;
 const show = s => { for (const x of ['ready', 'live', 'end']) $(x).hidden = x !== s; };
 const status = (t, c = '') => { $('status').textContent = t; $('status').className = c; };
 function finish(title, text, again = true) { inCall = false; turn++; hang(); stream?.getTracks().forEach(t => t.stop()); stream = null; clearInterval(meter); $('endTitle').textContent = title; $('endText').textContent = text; $('again').hidden = !again; show('end'); }
 function hang() { clearTimeout(lost); up = false; if (pc) { pc.ontrack = pc.onicecandidate = pc.onconnectionstatechange = pc.oniceconnectionstatechange = null; pc.close(); pc = null; } }
-if (!/^[A-Za-z0-9_-]{22}$/.test(room)) finish('This link is not complete', 'Ask the host to send you the invitation link again, and open the whole link.', false);
+if (!/^[A-Za-z0-9_-]{22}$/.test(room) || (as && !((cam || co) && /^[A-Za-z0-9_-]{16}$/.test(pass)))) finish('This link is not complete', 'Ask the host to send you the invitation link again, and open the whole link.', false);
 else if (!navigator.mediaDevices || !window.RTCPeerConnection) finish('This browser cannot join', 'Open the link in Chrome or Safari. If you opened it inside WhatsApp or another app, copy it into your browser instead.', false);
-try { $('name').value = localStorage.getItem('guestName') ?? ''; $('role').value = localStorage.getItem('guestRole') ?? ''; } catch {}
+const keep = cam ? 'camera' : 'guest';
+try { $('name').value = localStorage.getItem(keep + 'Name') ?? ''; $('role').value = localStorage.getItem(keep + 'Role') ?? ''; } catch {}
+if (cam) {
+  document.title = 'Send a camera to the show'; document.body.classList.add('cam'); $('hello').textContent = 'Send this camera to the show'; $('why').textContent = 'The host sees it first. Viewers see it only when the host switches to it.';
+  $('allow').textContent = 'Use this camera'; $('voice').hidden = $('rolerow').hidden = $('show').hidden = true; $('show').muted = true; $('nameask').textContent = 'What this camera shows, for example: Lagos, main hall'; $('name').removeAttribute('autocomplete');
+  $('tip').textContent = 'Hold the phone sideways, on a stand if you have one, and keep it plugged in. The sound here goes to the host too, who decides if viewers hear it.'; $('join').textContent = 'Connect this camera';
+}
+if (co) { document.title = 'Co-host the show'; $('hello').textContent = 'You’re invited to co-host the show'; $('allow').textContent = 'Co-host with camera and voice'; $('voice').textContent = 'Co-host with voice only'; }
 
-async function open(cam, mic) {
-  const want = { video: voiceOnly ? false : { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 }, ...(cam ? { deviceId: { exact: cam } } : { facingMode: 'user' }) },
-                 audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(mic ? { deviceId: { exact: mic } } : {}) } };
+const lensAsk = o => ({ width: { ideal: cam ? 1920 : 1280 }, height: { ideal: cam ? 1080 : 720 }, frameRate: { ideal: 30, max: 30 }, ...(o.deviceId ? o : { facingMode: cam ? 'environment' : 'user' }) });
+async function open(which, mic) {
+  const want = { video: voiceOnly ? false : lensAsk(which ? { deviceId: { exact: which } } : {}),
+                 audio: { echoCancellation: !cam, noiseSuppression: true, autoGainControl: true, ...(mic ? { deviceId: { exact: mic } } : {}) } };
   stream?.getTracks().forEach(t => t.stop());
-  stream = await navigator.mediaDevices.getUserMedia(want);
+  // A camera is still welcome without its sound.
+  try { stream = await navigator.mediaDevices.getUserMedia(want); } catch (e) { if (!cam) throw e; stream = await navigator.mediaDevices.getUserMedia({ video: want.video }); }
   $('self').srcObject = $('self2').srcObject = stream;
   const all = await navigator.mediaDevices.enumerateDevices();
-  $('self').hidden = $('self2').hidden = $('camrow').hidden = $('hide').hidden = voiceOnly; $('which').textContent = voiceOnly ? 'You joined with voice only. The large picture is the show.' : 'This is your camera. The large picture is the show.';
+  $('self').hidden = $('self2').hidden = $('camrow').hidden = voiceOnly; $('hide').hidden = voiceOnly || cam; $('mute').hidden = !stream.getAudioTracks().length; $('lensrow').hidden = !cam; $('which').textContent = voiceOnly ? 'You joined with voice only. The large picture is the show.' : 'This is your camera. The large picture is the show.';
   for (const [box, kind, now] of [['cam', 'videoinput', stream.getVideoTracks()[0]], ['mic', 'audioinput', stream.getAudioTracks()[0]]]) {
     if (!now) continue;
     $(box).replaceChildren(...all.filter(d => d.kind === kind).map((d, i) => new Option(d.label || `${kind === 'videoinput' ? 'Camera' : 'Microphone'} ${i + 1}`, d.deviceId)));
     $(box).value = now.getSettings().deviceId;
   }
+  $('lens').replaceChildren(...[...$('cam').options].map(o => new Option(o.text, o.value))); $('lens').value = $('cam').value; if (cam) turned();
+  clearInterval(meter); if (!stream.getAudioTracks().length) return;
   const ac = open.ac ??= new AudioContext(), an = ac.createAnalyser(), x = new Float32Array(1024); ac.resume(); open.src?.disconnect(); (open.src = ac.createMediaStreamSource(stream)).connect(an);
   clearInterval(meter); meter = setInterval(() => { an.getFloatTimeDomainData(x); let p = 0; for (const v of x) p = Math.max(p, Math.abs(v)); $('level').firstChild.style.width = Math.min(100, p * 140) + '%'; }, 80);
 }
 async function begin(v) {
   voiceOnly = v; $('allow').disabled = $('voice').disabled = true;
-  try { await open(); $('allow').hidden = $('voice').hidden = true; $('setup').hidden = false; $('hello').textContent = voiceOnly ? 'Check how you sound' : 'Check how you look and sound'; $('why').textContent = 'The bar should move when you speak.'; ($('name').value ? $('join') : $('name')).focus(); }
+  try { await open(); $('allow').hidden = $('voice').hidden = true; $('setup').hidden = false; $('hello').textContent = cam ? 'Check the picture' : voiceOnly ? 'Check how you sound' : 'Check how you look and sound'; $('why').textContent = cam ? 'Give this camera a name, then connect.' : 'The bar should move when you speak.'; ($('name').value ? $('join') : $('name')).focus(); }
   catch (e) { $('why').textContent = e.name === 'NotAllowedError' ? voiceOnly ? 'Your browser blocked the microphone. Allow it in the browser’s settings for this page, then try again.' : 'Your browser blocked the camera or microphone. Allow both in the browser’s settings for this page, or join with voice only.' : e.name === 'NotReadableError' ? 'Another app is using your ' + (voiceOnly ? '' : 'camera or ') + 'microphone. Close it, then try again.' : voiceOnly ? 'I could not find a microphone. Connect one, or open this link on your phone.' : 'I could not find a camera and microphone. Join with voice only, or open this link on your phone.'; }
   $('allow').disabled = $('voice').disabled = false;
 }
@@ -92,20 +109,22 @@ $('cam').onchange = $('mic').onchange = async () => { try { await open($('cam').
 const call = (path, o) => fetch(SERVICE + '/api/' + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ room, id, ...o }) });
 let post = Promise.resolve();       // one at a time, so notes never overtake each other
 const send = data => post = post.then(() => call('send', { data })).catch(() => {});
-const hello = () => send({ type: 'hello', voice: voiceOnly, name: $('name').value.trim(), role: $('role').value.trim() });
+const me = type => ({ type, voice: voiceOnly, name: $('name').value.trim(), role: cam ? '' : $('role').value.trim() || (co ? 'Co-host' : ''), ...(as ? { as, pass } : {}) });
+const hello = () => send(me('hello'));
 function tell() {
   if (!inCall) return;
+  if (cam) return status(state === 'on' ? 'THIS CAMERA IS ON THE SHOW' : state === 'busy' ? 'All camera places are taken. Stay on this page and it will join as soon as there is a place.' : 'Connected and standing by. Viewers do not see this camera.', state === 'on' ? 'on' : '');
   status(state === 'on' ? 'You are ON AIR' : state === 'busy' ? 'The show is full at the moment. Stay on this page and you will join as soon as there is a place.' : 'You are in the waiting room. The host can see you, and will bring you on.', state === 'on' ? 'on' : '');
 }
 $('join').onclick = async () => {
-  if (!$('name').value.trim()) { $('name').focus(); $('why').textContent = 'Please type your name first.'; return; }
-  try { localStorage.setItem('guestName', $('name').value.trim()); localStorage.setItem('guestRole', $('role').value.trim()); } catch {}
+  if (!$('name').value.trim()) { $('name').focus(); $('why').textContent = cam ? 'Please give this camera a name first.' : 'Please type your name first.'; return; }
+  try { localStorage.setItem(keep + 'Name', $('name').value.trim()); localStorage.setItem(keep + 'Role', $('role').value.trim()); } catch {}
   $('join').disabled = true; halted = false; bad = 0; $('camnote').hidden = true; inCall = true; state = 'waiting'; const mine = ++turn; show('live'); status('Connecting to the studio');
   try { await navigator.wakeLock?.request('screen'); } catch {}
   let ok = false, misses = 0; last = 0;
   while (inCall && mine === turn) {
     try {
-      if (!ok) { const r = await call('send', { data: { type: up ? 'here' : 'hello', voice: voiceOnly, name: $('name').value.trim(), role: $('role').value.trim() } }); if (r.status === 404 && up) { await pause(2000); continue; } if (r.status === 404) { status('The studio is not open yet. Stay on this page and you will join when it opens.', 'bad'); await pause(4000); continue; } if (r.status === 503) { status('The waiting room is full just now. Stay on this page and you will join as soon as there is a place.', 'bad'); await pause(5000); continue; } if (!r.ok) throw 0; ok = true; if (up) tell(); else status('Connecting to the studio'); }
+      if (!ok) { const r = await call('send', { data: me(up ? 'here' : 'hello') }); if (r.status === 404 && up) { await pause(2000); continue; } if (r.status === 404) { status('The studio is not open yet. Stay on this page and you will join when it opens.', 'bad'); await pause(4000); continue; } if (r.status === 503) { status('The waiting room is full just now. Stay on this page and you will join as soon as there is a place.', 'bad'); await pause(5000); continue; } if (!r.ok) throw 0; ok = true; if (up) tell(); else status('Connecting to the studio'); }
       const r = await call('poll', { after: last });
       if (r.status === 404) { ok = false; last = 0; if (!up) hang(); continue; }
       if (!r.ok) throw 0;
@@ -133,13 +152,21 @@ async function look() {
   halt(true); if (bad < 3 || document.hidden || performance.now() < again) return;
   fixing = true; const mine = stream;
   try {
-    const cam = t.getSettings().deviceId; t.stop();
-    const n = (await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 }, ...(cam ? { deviceId: { ideal: cam } } : { facingMode: 'user' }) } })).getVideoTracks()[0];
-    if (stream !== mine || !inCall) n.stop();
-    else { stream.removeTrack(t); stream.addTrack(n); $('self').srcObject = $('self2').srcObject = stream; $('self2').play().catch(() => {}); await pc?.getSenders().find(x => x.track?.kind === 'video')?.replaceTrack(n); bad = 0; }
+    const which = t.getSettings().deviceId; t.stop();
+    const n = (await navigator.mediaDevices.getUserMedia({ video: lensAsk(which ? { deviceId: { ideal: which } } : {}) })).getVideoTracks()[0];
+    if (stream !== mine || !inCall) n.stop(); else { await swap(t, n); bad = 0; }
   } catch {}
   again = performance.now() + 5000; fixing = false;
 }
+async function swap(t, n) { stream.removeTrack(t); stream.addTrack(n); $('self').srcObject = $('self2').srcObject = stream; $('self2').play().catch(() => {}); await pc?.getSenders().find(x => x.track?.kind === 'video')?.replaceTrack(n); tune(); }
+// Another lens while the camera is connected. If it will not start, look() brings the old one back.
+$('lens').onchange = async () => {
+  const t = lens(), mine = stream; if (!t || fixing) return; fixing = true; t.stop();
+  try { const n = (await navigator.mediaDevices.getUserMedia({ video: lensAsk({ deviceId: { exact: $('lens').value } }) })).getVideoTracks()[0]; if (stream !== mine || !inCall) n.stop(); else await swap(t, n); } catch { again = 0; }
+  fixing = false; const now = lens()?.getSettings().deviceId; if (now) $('lens').value = now;
+};
+function turned() { const v = $('self2'); if (cam) $('which').textContent = v.videoHeight > v.videoWidth ? 'Turn the phone sideways, so the picture fills the screen.' : 'This is what the host sees. Keep this page open.'; }
+for (const e of ['resize', 'loadedmetadata']) $('self2').addEventListener(e, () => { turned(); if (cam) tune(); });
 setInterval(look, 700); document.addEventListener('visibilitychange', () => { again = 0; });
 $('wake').onclick = () => { again = 0; bad = 3; look(); };
 
@@ -156,6 +183,8 @@ function watch(p, say) {
 let crowd = 1;
 function tune() {
   const v = pc?.getSenders().find(x => x.track?.kind === 'video'), q = v?.getParameters(), e = q?.encodings?.[0]; if (!e) return;
+  // A camera sends its best while it is on the show, and less while it stands by.
+  if (cam) { const on = state === 'on', s = lens()?.getSettings() ?? {}, small = Math.min(s.width || 1280, s.height || 720); e.maxBitrate = on ? 5_000_000 : crowd < 4 ? 1_500_000 : 700_000; e.scaleResolutionDownBy = Math.max(1, small / (on ? 1080 : crowd < 4 ? 720 : 360)); e.maxFramerate = 30; q.degradationPreference = 'maintain-framerate'; v.setParameters(q).catch(() => {}); return; }
   e.maxBitrate = crowd < 2 ? 2_500_000 : crowd < 4 ? 1_500_000 : crowd < 6 ? 800_000 : 500_000; e.scaleResolutionDownBy = crowd < 4 ? 1 : 2; e.maxFramerate = crowd < 6 ? 30 : 20;
   q.degradationPreference = 'maintain-framerate'; v.setParameters(q).catch(() => {});
 }
@@ -175,18 +204,28 @@ async function note(d) {
     for (const c of waiting.splice(0)) if (c.call === d.call) p.addIceCandidate(c.c).catch(() => {});
     lost = setTimeout(() => { if (p === pc && !up) { hello(); status('I can’t reach the studio from this network. Try another network, such as mobile data instead of Wi‑Fi. I will keep trying.', 'bad'); } }, 20000);
   } else if (d.type === 'ice') { if (pc?.remoteDescription) pc.addIceCandidate(d.c).catch(() => {}); else waiting.push(d); }
-  else if (d.type === 'state') { state = d.state; tell(); if (state === 'on') navigator.vibrate?.(200); }
+  else if (d.type === 'desk') desk(d);
+  else if (d.type === 'state') { if (d.state === 'stale') return finish('This link has been replaced', 'Ask the host for the new one.', false); state = d.state; tell(); if (cam) tune(); if (state === 'on') navigator.vibrate?.(200); }
   else if (d.type === 'crowd') { crowd = +d.n || 1; tune(); }
   else if (d.type === 'mute') setMute(true);
   else if (d.type === 'removed') finish('Thank you for joining', 'The host has ended your part of the show. You can close this page.');
   else if (d.type === 'closed') finish('The show has ended', 'Thank you for joining. You can close this page.');
+}
+// What a co-host may do while the host allows it. The studio checks every request again.
+function desk(d) {
+  const act = (act, who = '', n = 0) => () => send({ type: 'do', act, who, n }), key = (t, f, on) => { const b = document.createElement('button'); b.textContent = t; b.className = on ? '' : 'quiet'; b.setAttribute('aria-pressed', !!on); b.onclick = f; return b; };
+  $('desk').hidden = !d.help; if (!d.help) return;
+  $('slides').hidden = !d.pages; $('page').textContent = 'Slide ' + d.page + ' of ' + d.pages; $('back').onclick = act('slide', '', -1); $('next').onclick = act('slide', '', 1); $('back').disabled = d.page <= 1; $('next').disabled = d.page >= d.pages;
+  $('camsh').hidden = $('cams').hidden = !d.cams.length; $('cams').replaceChildren(key('Host’s camera', act('cam'), !d.cams.some(c => c.on)), ...d.cams.map(c => key(c.name, act('cam', c.id), c.on)));
+  $('folk').replaceChildren(...d.folk.map(g => { const r = document.createElement('div'), b = document.createElement('b'); r.className = 'line'; b.textContent = g.name; r.append(b, key(g.on ? 'Take off' : 'Bring on', act(g.on ? 'off' : 'on', g.id), !g.on)); if (g.on) r.append(key(g.muted ? 'Unmute' : 'Mute', act(g.muted ? 'unmute' : 'mute', g.id))); return r; }));
+  $('folkh').hidden = !d.folk.length;
 }
 function setMute(off) { const t = stream?.getAudioTracks()[0]; if (!t) return; t.enabled = !off; $('mute').textContent = off ? 'Unmute my microphone' : 'Mute my microphone'; $('mute').className = off ? 'off' : 'quiet'; send({ type: 'mic', off }); }
 $('mute').onclick = () => setMute(stream.getAudioTracks()[0].enabled);
 $('hide').onclick = () => { const t = stream.getVideoTracks()[0]; t.enabled = !t.enabled; $('hide').textContent = t.enabled ? 'Turn my camera off' : 'Turn my camera on'; $('hide').className = t.enabled ? 'quiet' : 'off'; send({ type: 'cam', off: !t.enabled }); };
 $('sound').onclick = () => $('show').play().then(() => $('sound').hidden = true, () => {});
 $('leave').onclick = () => { send({ type: 'bye' }); finish('You have left the show', 'Thank you for joining.'); };
-$('again').onclick = async () => { show('ready'); $('setup').hidden = true; $('allow').hidden = $('voice').hidden = false; setMuteLabels(); begin(voiceOnly); };
+$('again').onclick = async () => { show('ready'); $('setup').hidden = true; $('allow').hidden = false; $('voice').hidden = cam; $('desk').hidden = true; setMuteLabels(); begin(voiceOnly); };
 function setMuteLabels() { $('mute').textContent = 'Mute my microphone'; $('mute').className = 'quiet'; $('hide').textContent = 'Turn my camera off'; $('hide').className = 'quiet'; $('join').disabled = false; }
 addEventListener('pagehide', () => { if (inCall) navigator.sendBeacon(SERVICE + '/api/send', JSON.stringify({ room, id, data: { type: 'bye' } })); });
 document.addEventListener('visibilitychange', () => { if (inCall && !document.hidden) navigator.wakeLock?.request('screen').catch(() => {}); });
